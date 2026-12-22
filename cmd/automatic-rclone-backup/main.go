@@ -44,6 +44,7 @@ func run(args []string) int {
 	destination := fs.String("destination", "", "override the destination from the configuration file")
 	workDir := fs.String("work-dir", defaultWorkDir(), "directory for the lock, staging folders and temporary archive")
 	symlinksFlag := fs.String("symlinks", string(staging.SymlinkSkip), "how to handle symbolic links: skip, follow or preserve")
+	force := fs.Bool("force", false, "run now even if the backup is not due, resetting the next due date from this backup")
 	dryRun := fs.Bool("dry-run", false, "validate and show what would be done without changing anything")
 	rcloneBin := fs.String("rclone", "rclone", "path to the rclone binary")
 	var excludeFlags stringList
@@ -94,6 +95,7 @@ func run(args []string) int {
 		Config:   cfg,
 		BaseDir:  *workDir,
 		Symlinks: symlinks,
+		Force:    *force,
 		DryRun:   *dryRun,
 		Log:      log,
 		Rclone:   rclone.New(*rcloneBin),
