@@ -24,8 +24,8 @@ and cleans up local temporary files automatically.
 - A non-blocking file lock prevents two runs from overlapping.
 - Symbolic links can be skipped, followed, or preserved.
 - Exclude patterns can be set in the configuration file and repeated with
-  `--exclude`. Only `.env` and `.env.*` files are ignored by default, and the
-  defaults can be disabled.
+  `--exclude`. Only files named exactly `.env` are ignored by default, and the
+  default can be disabled.
 - `--dry-run` validates the configuration and remote without writing or
   deleting anything.
 - `--force` runs a backup immediately even when it is not due yet; the forced
@@ -75,9 +75,12 @@ exclude = node_modules
 exclude = .git
 exclude = *.log
 
-# Built-in defaults ignore .env and .env.* files (default: true).
+# Built-in defaults ignore only files named .env (default: true).
 # Uncomment to stop ignoring them while keeping your own exclude patterns.
 # exclude_defaults = false
+# Variants such as .env.local are not ignored by default; add a pattern if
+# you want them excluded too:
+# exclude = .env.*
 
 # One folder per line. "~" is expanded to your home directory and relative
 # paths are resolved from the current directory.
@@ -262,9 +265,12 @@ Details:
 - Exclusions are checked before the symlink policy. A symlink whose name
   matches a pattern is skipped, and when `--symlinks follow` is used, entries
   matching a pattern inside the linked directory are skipped too.
-- The built-in defaults are `.env` and `.env.*`, active by default. Set
-  `exclude_defaults = false` in the configuration file to disable only those
-  defaults; your own `exclude` patterns and `--exclude` flags still apply.
+- The built-in default is `.env` only, active by default. Files such as
+  `.env.local` and `.env.production` are not ignored unless you add a pattern
+  like `exclude = .env.*` or `--exclude '.env.*'`. Set
+  `exclude_defaults = false` in the configuration file to disable only the
+  built-in `.env` default; your own `exclude` patterns and `--exclude` flags
+  still apply.
 - `--exclude PATTERN` may be repeated and adds patterns on top of the
   configuration file and defaults, without editing the file.
 - When entries are excluded, the log reports `excluded_entries=N`; matching

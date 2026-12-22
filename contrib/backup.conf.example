@@ -20,9 +20,12 @@ interval_days = 3
 exclude = node_modules
 exclude = *.log
 
-# Built-in defaults ignore .env and .env.* files (default: true).
+# Built-in defaults ignore only files named .env (default: true).
 # Uncomment to stop ignoring them while keeping your own exclude patterns.
 # exclude_defaults = false
+# Variants such as .env.local are not ignored by default; add a pattern if
+# you want them excluded too:
+# exclude = .env.*
 
 # One source folder per line. Blank lines and lines starting with "#" are
 # ignored. "~" expands to your home directory; relative paths are resolved
