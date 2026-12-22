@@ -1,0 +1,4 @@
+/automatic-rclone-backup
+/dist/
+*.test
+coverage.out
