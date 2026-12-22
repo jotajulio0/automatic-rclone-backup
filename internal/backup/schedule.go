@@ -49,9 +49,8 @@ func scheduleStatusFromFiles(files []string, hostname string, now time.Time, int
 	}
 
 	lastUTC := last.UTC()
-	nowUTC := now.UTC()
-	lastDay := time.Date(lastUTC.Year(), lastUTC.Month(), lastUTC.Day(), 0, 0, 0, 0, time.UTC)
-	nowDay := time.Date(nowUTC.Year(), nowUTC.Month(), nowUTC.Day(), 0, 0, 0, 0, time.UTC)
+	lastDay := utcDate(lastUTC)
+	nowDay := utcDate(now)
 	nextDue := lastDay.AddDate(0, 0, intervalDays)
 
 	return scheduleStatus{
@@ -60,4 +59,16 @@ func scheduleStatusFromFiles(files []string, hostname string, now time.Time, int
 		NextDue:    nextDue,
 		Due:        !nowDay.Before(nextDue),
 	}
+}
+
+// utcDate returns the UTC calendar date at midnight for t.
+func utcDate(t time.Time) time.Time {
+	t = t.UTC()
+	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+// nextDueDate returns the UTC calendar date on which the next backup becomes
+// due when the newest archive has timestamp last.
+func nextDueDate(last time.Time, intervalDays int) time.Time {
+	return utcDate(last).AddDate(0, 0, intervalDays)
 }

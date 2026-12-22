@@ -701,6 +701,247 @@ func TestRunRejectsInvalidExcludeBeforeTouchingRemote(t *testing.T) {
 	}
 }
 
+func TestRunForceBypassesInterval(t *testing.T) {
+	root := t.TempDir()
+	_, docs, _, base := setupSources(t, root)
+	recent := "backup-testhost-20261220-120000.tar.gz"
+	older1 := "backup-testhost-20261210-120000.tar.gz"
+	older2 := "backup-testhost-20261209-120000.tar.gz"
+	remote := newFakeRemote([]string{"fake"}, recent, older1, older2)
+
+	var logs bytes.Buffer
+	opts := testOptions(base, []string{docs}, remote)
+	opts.Config.IntervalDays = 3
+	opts.Config.Keep = 2
+	opts.Force = true
+	opts.Log = slog.New(slog.NewTextHandler(&logs, nil))
+
+	if err := Run(context.Background(), opts); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if len(remote.copies) != 1 {
+		t.Fatalf("copy calls = %d, want 1", len(remote.copies))
+	}
+	if want := filepath.Join(base, currentName); remote.copies[0].localPath != want {
+		t.Errorf("uploaded path = %q, want %q", remote.copies[0].localPath, want)
+	}
+	wantFiles := sortedCopy([]string{currentName, recent})
+	if got := remoteFiles(remote); strings.Join(got, ",") != strings.Join(wantFiles, ",") {
+		t.Errorf("remote files = %v, want %v", got, wantFiles)
+	}
+	wantDeleted := []string{
+		rclone.JoinRemote(testDest, older1),
+		rclone.JoinRemote(testDest, older2),
+	}
+	if len(remote.deleted) != len(wantDeleted) {
+		t.Fatalf("deleted = %v, want %v", remote.deleted, wantDeleted)
+	}
+	for i := range wantDeleted {
+		if remote.deleted[i] != wantDeleted[i] {
+			t.Errorf("deleted[%d] = %q, want %q", i, remote.deleted[i], wantDeleted[i])
+		}
+	}
+	for _, want := range []string{
+		"backup forced; ignoring interval",
+		"last_backup=2026-12-20T12:00:00Z",
+		"next_due=2026-12-23", // old due date reported before forcing
+		"next_due=2026-12-25", // new due date after the forced backup
+		"forced=true",
+	} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("logs missing %q: %s", want, logs.String())
+		}
+	}
+	if got := baseNames(t, base); len(got) != 1 || got[0] != ".lock" {
+		t.Errorf("work directory contents = %v, want only .lock", got)
+	}
+}
+
+func TestRunForceWhenAlreadyDue(t *testing.T) {
+	root := t.TempDir()
+	_, docs, _, base := setupSources(t, root)
+	remote := newFakeRemote([]string{"fake"}, "backup-testhost-20260101-000000.tar.gz")
+
+	var logs bytes.Buffer
+	opts := testOptions(base, []string{docs}, remote)
+	opts.Force = true
+	opts.Log = slog.New(slog.NewTextHandler(&logs, nil))
+
+	if err := Run(context.Background(), opts); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if len(remote.copies) != 1 {
+		t.Fatalf("copy calls = %d, want 1", len(remote.copies))
+	}
+	if !strings.Contains(logs.String(), "msg=\"backup forced\"") {
+		t.Errorf("logs should report forced run: %s", logs.String())
+	}
+	if strings.Contains(logs.String(), "ignoring interval") {
+		t.Errorf("logs should not say it ignored an interval when already due: %s", logs.String())
+	}
+	if !strings.Contains(logs.String(), "next_due=2026-12-23") || !strings.Contains(logs.String(), "forced=true") {
+		t.Errorf("logs should report the new due date and forced flag: %s", logs.String())
+	}
+}
+
+func TestRunForceUploadFailureDoesNotShiftSchedule(t *testing.T) {
+	root := t.TempDir()
+	_, docs, _, base := setupSources(t, root)
+	recent := "backup-testhost-20261220-120000.tar.gz"
+	remote := newFakeRemote([]string{"fake"}, recent)
+	remote.copyErr = errors.New("network down")
+
+	opts := testOptions(base, []string{docs}, remote)
+	opts.Config.IntervalDays = 3
+	opts.Force = true
+
+	err := Run(context.Background(), opts)
+	if err == nil || !strings.Contains(err.Error(), "upload archive") {
+		t.Fatalf("Run() error = %v, want upload failure", err)
+	}
+	if len(remote.copies) != 1 {
+		t.Fatalf("copy calls = %d, want 1", len(remote.copies))
+	}
+	if got := remoteFiles(remote); len(got) != 1 || got[0] != recent {
+		t.Fatalf("remote files = %v, want unchanged [%s]", got, recent)
+	}
+	wantBase := sortedCopy([]string{".lock", currentName})
+	if got := baseNames(t, base); strings.Join(got, ",") != strings.Join(wantBase, ",") {
+		t.Errorf("work directory contents = %v, want %v", got, wantBase)
+	}
+
+	// A later normal run must still respect the old schedule because the
+	// forced upload failed.
+	remote.copyErr = nil
+	opts.Force = false
+	var logs bytes.Buffer
+	opts.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	if err := Run(context.Background(), opts); err != nil {
+		t.Fatalf("Run() after failed force error = %v", err)
+	}
+	if len(remote.copies) != 1 {
+		t.Errorf("copy calls after failed force = %d, want 1", len(remote.copies))
+	}
+	if len(remote.deleted) != 0 {
+		t.Errorf("deleted = %v, want none", remote.deleted)
+	}
+	for _, want := range []string{"backup is not due yet; skipping", "last_backup=2026-12-20T12:00:00Z", "next_due=2026-12-23"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("logs missing %q: %s", want, logs.String())
+		}
+	}
+}
+
+func TestRunForceRetentionFailureStillResetsSchedule(t *testing.T) {
+	root := t.TempDir()
+	_, docs, _, base := setupSources(t, root)
+	recent := "backup-testhost-20261220-120000.tar.gz"
+	older := "backup-testhost-20261210-120000.tar.gz"
+	remote := newFakeRemote([]string{"fake"}, recent, older)
+	remote.listFilesErr = errors.New("lsf failed")
+	remote.failListFilesFrom = 2 // due check succeeds; retention listing fails
+
+	opts := testOptions(base, []string{docs}, remote)
+	opts.Config.IntervalDays = 3
+	opts.Config.Keep = 1
+	opts.Force = true
+
+	err := Run(context.Background(), opts)
+	if err == nil || !strings.Contains(err.Error(), "list remote backups for retention") {
+		t.Fatalf("Run() error = %v, want retention list failure", err)
+	}
+	if len(remote.copies) != 1 {
+		t.Fatalf("copy calls = %d, want 1", len(remote.copies))
+	}
+	if got := baseNames(t, base); len(got) != 1 || got[0] != ".lock" {
+		t.Errorf("work directory contents = %v, want only .lock", got)
+	}
+	wantRemote := sortedCopy([]string{recent, older, currentName})
+	if got := remoteFiles(remote); strings.Join(got, ",") != strings.Join(wantRemote, ",") {
+		t.Fatalf("remote files = %v, want %v", got, wantRemote)
+	}
+
+	// The new archive is already on the remote, so the next normal run must
+	// use it as the most recent backup even though retention failed.
+	remote.listFilesErr = nil
+	remote.failListFilesFrom = 0
+	opts.Force = false
+	var logs bytes.Buffer
+	opts.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	if err := Run(context.Background(), opts); err != nil {
+		t.Fatalf("Run() after retention failure error = %v", err)
+	}
+	if len(remote.copies) != 1 {
+		t.Errorf("copy calls after retention failure = %d, want 1", len(remote.copies))
+	}
+	if len(remote.deleted) != 0 {
+		t.Errorf("deleted = %v, want none", remote.deleted)
+	}
+	for _, want := range []string{"backup is not due yet; skipping", "last_backup=2026-12-22T12:00:00Z", "next_due=2026-12-25"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("logs missing %q: %s", want, logs.String())
+		}
+	}
+}
+
+func TestRunDryRunForce(t *testing.T) {
+	root := t.TempDir()
+	_, docs, _, base := setupSources(t, root)
+	recent := "backup-testhost-20261220-120000.tar.gz"
+	remote := newFakeRemote([]string{"fake"}, recent)
+
+	var logs bytes.Buffer
+	opts := testOptions(base, []string{docs}, remote)
+	opts.Config.IntervalDays = 3
+	opts.Force = true
+	opts.DryRun = true
+	opts.Log = slog.New(slog.NewTextHandler(&logs, nil))
+
+	if err := Run(context.Background(), opts); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if len(remote.copies) != 0 || len(remote.deleted) != 0 {
+		t.Errorf("dry run touched remote: copies=%v deleted=%v", remote.copies, remote.deleted)
+	}
+	if _, err := os.Stat(base); !os.IsNotExist(err) {
+		t.Errorf("dry run should not create the work directory, Stat err = %v", err)
+	}
+	for _, want := range []string{
+		"dry run: backup would be forced; ignoring interval",
+		"force=true",
+		"archive=backup-testhost-20261222-120000.tar.gz",
+		"next_due=2026-12-25",
+	} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("logs missing %q: %s", want, logs.String())
+		}
+	}
+}
+
+func TestRunDryRunForceWhenAlreadyDue(t *testing.T) {
+	root := t.TempDir()
+	_, docs, _, base := setupSources(t, root)
+	remote := newFakeRemote([]string{"fake"}, "backup-testhost-20260101-000000.tar.gz")
+
+	var logs bytes.Buffer
+	opts := testOptions(base, []string{docs}, remote)
+	opts.Force = true
+	opts.DryRun = true
+	opts.Log = slog.New(slog.NewTextHandler(&logs, nil))
+
+	if err := Run(context.Background(), opts); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	for _, want := range []string{"dry run: backup would be forced", "force=true", "next_due=2026-12-23"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("logs missing %q: %s", want, logs.String())
+		}
+	}
+	if strings.Contains(logs.String(), "ignoring interval") {
+		t.Errorf("logs should not say it ignored an interval when already due: %s", logs.String())
+	}
+}
+
 func TestRunScheduleListFailure(t *testing.T) {
 	root := t.TempDir()
 	_, docs, _, base := setupSources(t, root)

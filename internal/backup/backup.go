@@ -41,9 +41,11 @@ type Options struct {
 	Hostname string
 	// Symlinks selects how symbolic links are copied. Empty means skip.
 	Symlinks staging.SymlinkPolicy
-	DryRun   bool
-	Log      *slog.Logger
-	Rclone   Remote
+	// Force runs the backup even when the schedule says it is not due.
+	Force  bool
+	DryRun bool
+	Log    *slog.Logger
+	Rclone Remote
 	// Now returns the current time. Defaults to time.Now.
 	Now func() time.Time
 }
@@ -102,22 +104,32 @@ func Run(ctx context.Context, opts Options) error {
 	now := opts.Now().UTC()
 	archiveName := archive.Name(hostname, now)
 	intervalDays := opts.Config.IntervalDays
+	nextDue := nextDueDate(now, intervalDays)
 
 	if opts.DryRun {
 		status, err := checkSchedule(ctx, opts.Rclone, opts.Config.Destination, hostname, now, intervalDays)
 		if err != nil {
 			return err
 		}
-		if !status.Due {
+		if !opts.Force && !status.Due {
 			log.Info("dry run: backup is not due yet; would skip", status.logArgs(intervalDays)...)
 			return nil
+		}
+		if opts.Force {
+			if status.Due {
+				log.Info("dry run: backup would be forced", status.logArgs(intervalDays)...)
+			} else {
+				log.Info("dry run: backup would be forced; ignoring interval", status.logArgs(intervalDays)...)
+			}
 		}
 		log.Info("dry run: nothing will be copied, uploaded or deleted",
 			"destination", opts.Config.Destination,
 			"keep", opts.Config.Keep,
 			"interval_days", intervalDays,
+			"force", opts.Force,
 			"exclude_patterns", excludePatterns,
 			"archive", archiveName,
+			"next_due", nextDue.Format("2006-01-02"),
 			"work_dir", baseDir,
 		)
 		for _, src := range opts.Config.Sources {
@@ -144,11 +156,19 @@ func Run(ctx context.Context, opts Options) error {
 	if err != nil {
 		return err
 	}
-	if !status.Due {
-		log.Info("backup is not due yet; skipping", status.logArgs(intervalDays)...)
-		return nil
+	if opts.Force {
+		if status.Due {
+			log.Info("backup forced", status.logArgs(intervalDays)...)
+		} else {
+			log.Info("backup forced; ignoring interval", status.logArgs(intervalDays)...)
+		}
+	} else {
+		if !status.Due {
+			log.Info("backup is not due yet; skipping", status.logArgs(intervalDays)...)
+			return nil
+		}
+		log.Info("backup is due", status.logArgs(intervalDays)...)
 	}
-	log.Info("backup is due", status.logArgs(intervalDays)...)
 
 	runDir, err := staging.NewRunDir(baseDir)
 	if err != nil {
@@ -211,14 +231,14 @@ func Run(ctx context.Context, opts Options) error {
 		return fmt.Errorf("upload archive: %w", err)
 	}
 	uploaded = true
-	log.Info("archive uploaded", "remote", rclone.JoinRemote(opts.Config.Destination, archiveName))
+	log.Info("archive uploaded", "remote", rclone.JoinRemote(opts.Config.Destination, archiveName), "next_due", nextDue.Format("2006-01-02"))
 
 	if err := applyRetention(ctx, opts.Rclone, opts.Config.Destination, archiveName, archive.Pattern(hostname), opts.Config.Keep, log); err != nil {
 		return err
 	}
 
 	removeLocalArchive()
-	log.Info("backup complete", "archive", archiveName, "destination", opts.Config.Destination)
+	log.Info("backup complete", "archive", archiveName, "destination", opts.Config.Destination, "forced", opts.Force, "next_due", nextDue.Format("2006-01-02"))
 	return nil
 }
 
