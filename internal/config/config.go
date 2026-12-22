@@ -16,6 +16,10 @@ import (
 // file does not set a "keep" option.
 const DefaultKeep = 3
 
+// DefaultIntervalDays is the minimum number of days between backups when the
+// configuration file does not set an "interval_days" option.
+const DefaultIntervalDays = 1
+
 // Config is the parsed backup configuration.
 type Config struct {
 	// Destination is the rclone remote and folder, for example
@@ -23,6 +27,8 @@ type Config struct {
 	Destination string
 	// Keep is how many of the newest archives are kept on the remote.
 	Keep int
+	// IntervalDays is the minimum number of calendar days between backups.
+	IntervalDays int
 	// Sources are absolute paths to the folders to back up.
 	Sources []string
 }
@@ -31,8 +37,8 @@ var optionKey = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
 
 // Parse reads the configuration file without checking that the sources exist.
 // Blank lines and lines starting with "#" are ignored. Recognized directives
-// are "destination = remote:path" and "keep = N"; every other line is a
-// folder path.
+// are "destination = remote:path", "keep = N" and "interval_days = N"; every
+// other line is a folder path.
 func Parse(path string) (Config, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -40,7 +46,7 @@ func Parse(path string) (Config, error) {
 	}
 	defer f.Close()
 
-	cfg := Config{Keep: DefaultKeep}
+	cfg := Config{Keep: DefaultKeep, IntervalDays: DefaultIntervalDays}
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
@@ -62,6 +68,12 @@ func Parse(path string) (Config, error) {
 					return Config{}, fmt.Errorf("%s:%d: keep must be a positive integer", path, lineNo)
 				}
 				cfg.Keep = n
+			case "interval_days":
+				n, err := strconv.Atoi(value)
+				if err != nil || n < 1 {
+					return Config{}, fmt.Errorf("%s:%d: interval_days must be a positive integer", path, lineNo)
+				}
+				cfg.IntervalDays = n
 			default:
 				return Config{}, fmt.Errorf("%s:%d: unknown option %q", path, lineNo, key)
 			}
@@ -124,6 +136,9 @@ func (c Config) Validate() error {
 
 	if c.Keep < 1 {
 		errs = append(errs, fmt.Errorf("keep must be a positive integer, got %d", c.Keep))
+	}
+	if c.IntervalDays < 1 {
+		errs = append(errs, fmt.Errorf("interval_days must be a positive integer, got %d", c.IntervalDays))
 	}
 	if len(c.Sources) == 0 {
 		errs = append(errs, errors.New("no source folders configured"))

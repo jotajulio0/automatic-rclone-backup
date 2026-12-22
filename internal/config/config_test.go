@@ -24,6 +24,7 @@ func TestParse(t *testing.T) {
 # Daily backups
 destination = gdrive:backups/notebook
 keep = 5
+interval_days = 7
 
 ~/Documents
   /var/data/projects
@@ -38,6 +39,9 @@ relative-dir
 	}
 	if cfg.Keep != 5 {
 		t.Errorf("Keep = %d, want 5", cfg.Keep)
+	}
+	if cfg.IntervalDays != 7 {
+		t.Errorf("IntervalDays = %d, want 7", cfg.IntervalDays)
 	}
 	want := []string{
 		filepath.Join(home, "Documents"),
@@ -63,6 +67,9 @@ func TestParseDefaults(t *testing.T) {
 	if cfg.Keep != DefaultKeep {
 		t.Errorf("Keep = %d, want %d", cfg.Keep, DefaultKeep)
 	}
+	if cfg.IntervalDays != DefaultIntervalDays {
+		t.Errorf("IntervalDays = %d, want %d", cfg.IntervalDays, DefaultIntervalDays)
+	}
 }
 
 func TestParseErrors(t *testing.T) {
@@ -73,6 +80,8 @@ func TestParseErrors(t *testing.T) {
 	}{
 		{"invalid keep", "destination = x:y\nkeep = zero\n", "keep must be a positive integer"},
 		{"zero keep", "destination = x:y\nkeep = 0\n", "keep must be a positive integer"},
+		{"invalid interval", "destination = x:y\ninterval_days = weekly\n", "interval_days must be a positive integer"},
+		{"zero interval", "destination = x:y\ninterval_days = 0\n", "interval_days must be a positive integer"},
 		{"unknown option", "destination = x:y\ndestinaton = x:y\n", "unknown option"},
 	}
 	for _, tt := range tests {
@@ -86,7 +95,7 @@ func TestParseErrors(t *testing.T) {
 }
 
 func TestValidate(t *testing.T) {
-	valid := Config{Destination: "gdrive:backups", Keep: 3, Sources: []string{"/tmp/a"}}
+	valid := Config{Destination: "gdrive:backups", Keep: 3, IntervalDays: 1, Sources: []string{"/tmp/a"}}
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("Validate() error = %v", err)
 	}
@@ -96,12 +105,13 @@ func TestValidate(t *testing.T) {
 		cfg  Config
 		want string
 	}{
-		{"missing destination", Config{Keep: 3, Sources: []string{"/tmp/a"}}, "destination is required"},
-		{"destination without remote", Config{Destination: "backups", Keep: 3, Sources: []string{"/tmp/a"}}, "remote:path"},
-		{"destination with empty remote", Config{Destination: ":backups", Keep: 3, Sources: []string{"/tmp/a"}}, "remote:path"},
-		{"destination with space", Config{Destination: "my drive:backups", Keep: 3, Sources: []string{"/tmp/a"}}, "remote:path"},
-		{"no sources", Config{Destination: "gdrive:backups", Keep: 3}, "no source folders"},
-		{"invalid keep", Config{Destination: "gdrive:backups", Keep: 0, Sources: []string{"/tmp/a"}}, "keep must be a positive integer"},
+		{"missing destination", Config{Keep: 3, IntervalDays: 1, Sources: []string{"/tmp/a"}}, "destination is required"},
+		{"destination without remote", Config{Destination: "backups", Keep: 3, IntervalDays: 1, Sources: []string{"/tmp/a"}}, "remote:path"},
+		{"destination with empty remote", Config{Destination: ":backups", Keep: 3, IntervalDays: 1, Sources: []string{"/tmp/a"}}, "remote:path"},
+		{"destination with space", Config{Destination: "my drive:backups", Keep: 3, IntervalDays: 1, Sources: []string{"/tmp/a"}}, "remote:path"},
+		{"no sources", Config{Destination: "gdrive:backups", Keep: 3, IntervalDays: 1}, "no source folders"},
+		{"invalid keep", Config{Destination: "gdrive:backups", Keep: 0, IntervalDays: 1, Sources: []string{"/tmp/a"}}, "keep must be a positive integer"},
+		{"invalid interval", Config{Destination: "gdrive:backups", Keep: 3, IntervalDays: 0, Sources: []string{"/tmp/a"}}, "interval_days must be a positive integer"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
