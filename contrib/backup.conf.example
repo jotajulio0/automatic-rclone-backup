@@ -13,6 +13,17 @@ keep = 3
 # new archive is created.
 interval_days = 3
 
+# Additional entries to ignore while copying sources (optional, repeatable).
+# These are examples, not built-in defaults. Patterns without "/" match any
+# file or folder name at any depth; patterns with "/" match a path relative
+# to each source folder.
+exclude = node_modules
+exclude = *.log
+
+# Built-in defaults ignore .env and .env.* files (default: true).
+# Uncomment to stop ignoring them while keeping your own exclude patterns.
+# exclude_defaults = false
+
 # One source folder per line. Blank lines and lines starting with "#" are
 # ignored. "~" expands to your home directory; relative paths are resolved
 # from the current directory and converted to absolute paths.

@@ -23,6 +23,9 @@ and cleans up local temporary files automatically.
   files and archives from other machines are left untouched.
 - A non-blocking file lock prevents two runs from overlapping.
 - Symbolic links can be skipped, followed, or preserved.
+- Exclude patterns can be set in the configuration file and repeated with
+  `--exclude`. Only `.env` and `.env.*` files are ignored by default, and the
+  defaults can be disabled.
 - `--dry-run` validates the configuration and remote without writing or
   deleting anything.
 - Standard library only; the `rclone` binary is the single external dependency.
@@ -62,6 +65,18 @@ keep = 3
 # whether a new archive is created.
 interval_days = 3
 
+# Additional entries to ignore while copying sources (optional, repeatable).
+# These are examples, not built-in defaults. Patterns without "/" match any
+# file or folder name at any depth; patterns with "/" match a path relative
+# to each source folder. See "Exclusions" below for the full syntax.
+exclude = node_modules
+exclude = .git
+exclude = *.log
+
+# Built-in defaults ignore .env and .env.* files (default: true).
+# Uncomment to stop ignoring them while keeping your own exclude patterns.
+# exclude_defaults = false
+
 # One folder per line. "~" is expanded to your home directory and relative
 # paths are resolved from the current directory.
 ~/Documents
@@ -72,9 +87,10 @@ interval_days = 3
 Rules:
 
 - Blank lines and lines starting with `#` are ignored.
-- `destination`, `keep` and `interval_days` are the only recognized options.
-  `keep` and `interval_days` must be positive integers. An unknown
-  `name = value` line is reported as an error.
+- `destination`, `keep`, `interval_days`, `exclude_defaults` and `exclude` are
+  the recognized options. `keep` and `interval_days` must be positive integers,
+  `exclude_defaults` must be `true` or `false`, and `exclude` may be repeated.
+  An unknown `name = value` line or an invalid pattern is reported as an error.
 - Any other line is treated as a source folder.
 - All source folders must exist, be directories, have distinct base names, and
   must not be nested inside one another. All problems are reported together.
@@ -96,6 +112,9 @@ automatic-rclone-backup --dry-run
 
 # Follow symbolic links instead of skipping them.
 automatic-rclone-backup --symlinks follow
+
+# Add exclude patterns on top of the configuration file and defaults.
+automatic-rclone-backup --exclude node_modules --exclude '*.tmp'
 ```
 
 ### Flags
@@ -108,11 +127,12 @@ automatic-rclone-backup --symlinks follow
 | `--symlinks` | `skip` | Symbolic link policy: `skip`, `follow`, or `preserve`. |
 | `--dry-run` | `false` | Validate sources and remote and log the plan without writing, uploading, or deleting anything. |
 | `--rclone` | `rclone` | Path to the rclone binary. |
+| `--exclude` | none | Additional exclude pattern; repeat the flag for multiple patterns. Applied on top of configured patterns and built-in defaults. |
 
 ## How it works
 
-1. Parse the configuration file and validate all source folders and the rclone
-   remote. Nothing is written before this succeeds.
+1. Parse the configuration file and validate all source folders, exclude
+   patterns, and the rclone remote. Nothing is written before this succeeds.
 2. When `--dry-run` is set, check whether a backup is due and only log the plan;
    nothing is written, uploaded, or deleted.
 3. Create the work directory and acquire an exclusive, non-blocking lock on
@@ -124,8 +144,10 @@ automatic-rclone-backup --symlinks follow
    [Backup interval](#backup-interval).
 5. Create a fresh staging directory `<work-dir>/run-XXXX/` and copy every
    source folder into it as a top-level folder named after the source's base
-   name. Permissions and modification times are preserved, and read-only
-   directories are handled correctly.
+   name. Entries matching an exclude pattern are skipped during the copy, so
+   they use no staging space and never reach the archive. Permissions and
+   modification times are preserved, and read-only directories are handled
+   correctly.
 6. Create the archive `<work-dir>/backup-<hostname>-YYYYMMDD-HHMMSS.tar.gz`.
    The archive is written to a `.tmp` file first and renamed into place only
    after it is complete, so an interrupted run never leaves a valid-looking
@@ -167,6 +189,46 @@ host:
   scheduled.
 - Changing `interval_days` takes effect on the next run or timer tick. Example
   values: `1` for daily backups, `7` for weekly, `30` for roughly monthly.
+
+### Exclusions
+
+Exclusions are applied while copying sources to the staging directory. An
+excluded file is not copied; an excluded folder is skipped together with its
+entire subtree and is never descended into. The source folder itself is never
+excluded by its own name, only entries inside it.
+
+Patterns are matched against the path relative to each source folder:
+
+| Pattern | Matches |
+| --- | --- |
+| `node_modules` | Any file or folder named `node_modules` at any depth. |
+| `*.log` | Any file or folder whose name ends in `.log` at any depth. |
+| `.env` | Any entry named `.env` at any depth. |
+| `docs/private` | Only `docs/private` directly under the source folder, not `other/docs/private`. |
+| `build/*/tmp` | `build/<one segment>/tmp` relative to the source folder. |
+| `**/generated` | Any entry named `generated` at the root or any depth. `**` matches zero or more path segments. |
+
+Details:
+
+- Patterns without `/` compare globs (`*`, `?`, `[...]`) against the entry's
+  base name at any depth.
+- Patterns containing `/` are anchored to the source folder and compare each
+  path segment; `*` and `?` stay within one segment, while `**` spans zero or
+  more segments. A leading `/` or `./` anchors a single segment to the source
+  root as well (for example `/build` matches only a top-level `build`).
+- Trailing slashes are ignored. Matching is case-sensitive, as on Linux.
+- Patterns only exclude; there is no re-include or negation syntax.
+- Exclusions are checked before the symlink policy. A symlink whose name
+  matches a pattern is skipped, and when `--symlinks follow` is used, entries
+  matching a pattern inside the linked directory are skipped too.
+- The built-in defaults are `.env` and `.env.*`, active by default. Set
+  `exclude_defaults = false` in the configuration file to disable only those
+  defaults; your own `exclude` patterns and `--exclude` flags still apply.
+- `--exclude PATTERN` may be repeated and adds patterns on top of the
+  configuration file and defaults, without editing the file.
+- When entries are excluded, the log reports `excluded_entries=N`; matching
+  folders count as one entry and their contents are not walked.
+- `--dry-run` logs the effective `exclude_patterns`.
 
 ### Cleanup and failure behavior
 
