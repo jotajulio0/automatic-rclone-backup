@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -25,6 +26,9 @@ func TestParse(t *testing.T) {
 destination = gdrive:backups/notebook
 keep = 5
 interval_days = 7
+exclude_defaults = false
+exclude = node_modules
+exclude = *.log
 
 ~/Documents
   /var/data/projects
@@ -42,6 +46,12 @@ relative-dir
 	}
 	if cfg.IntervalDays != 7 {
 		t.Errorf("IntervalDays = %d, want 7", cfg.IntervalDays)
+	}
+	if cfg.ExcludeDefaults {
+		t.Error("ExcludeDefaults = true, want false")
+	}
+	if want := []string{"node_modules", "*.log"}; !slices.Equal(cfg.Excludes, want) {
+		t.Errorf("Excludes = %v, want %v", cfg.Excludes, want)
 	}
 	want := []string{
 		filepath.Join(home, "Documents"),
@@ -70,6 +80,62 @@ func TestParseDefaults(t *testing.T) {
 	if cfg.IntervalDays != DefaultIntervalDays {
 		t.Errorf("IntervalDays = %d, want %d", cfg.IntervalDays, DefaultIntervalDays)
 	}
+	if !cfg.ExcludeDefaults {
+		t.Error("ExcludeDefaults = false, want true by default")
+	}
+	if len(cfg.Excludes) != 0 {
+		t.Errorf("Excludes = %v, want none", cfg.Excludes)
+	}
+	if want := DefaultExcludes(); !slices.Equal(cfg.EffectiveExcludes(), want) {
+		t.Errorf("EffectiveExcludes() = %v, want defaults %v", cfg.EffectiveExcludes(), want)
+	}
+	if want := []string{".env", ".env.*"}; !slices.Equal(DefaultExcludes(), want) {
+		t.Errorf("DefaultExcludes() = %v, want %v", DefaultExcludes(), want)
+	}
+}
+
+func TestEffectiveExcludes(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  Config
+		want []string
+	}{
+		{
+			name: "defaults plus custom patterns",
+			cfg:  Config{ExcludeDefaults: true, Excludes: []string{"node_modules", "*.log"}},
+			want: []string{".env", ".env.*", "node_modules", "*.log"},
+		},
+		{
+			name: "custom patterns without defaults",
+			cfg:  Config{ExcludeDefaults: false, Excludes: []string{"node_modules"}},
+			want: []string{"node_modules"},
+		},
+		{
+			name: "defaults only",
+			cfg:  Config{ExcludeDefaults: true},
+			want: []string{".env", ".env.*"},
+		},
+		{
+			name: "nothing",
+			cfg:  Config{},
+			want: []string{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.cfg.EffectiveExcludes(); !slices.Equal(got, tt.want) {
+				t.Errorf("EffectiveExcludes() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestDefaultExcludesReturnsCopy(t *testing.T) {
+	got := DefaultExcludes()
+	got[0] = "changed"
+	if next := DefaultExcludes(); next[0] == "changed" {
+		t.Error("DefaultExcludes() returned a slice sharing its backing array")
+	}
 }
 
 func TestParseErrors(t *testing.T) {
@@ -82,6 +148,9 @@ func TestParseErrors(t *testing.T) {
 		{"zero keep", "destination = x:y\nkeep = 0\n", "keep must be a positive integer"},
 		{"invalid interval", "destination = x:y\ninterval_days = weekly\n", "interval_days must be a positive integer"},
 		{"zero interval", "destination = x:y\ninterval_days = 0\n", "interval_days must be a positive integer"},
+		{"invalid exclude_defaults", "destination = x:y\nexclude_defaults = maybe\n", "exclude_defaults must be true or false"},
+		{"empty exclude", "destination = x:y\nexclude =\n", "invalid exclude pattern"},
+		{"invalid exclude", "destination = x:y\nexclude = [abc\n", "invalid exclude pattern"},
 		{"unknown option", "destination = x:y\ndestinaton = x:y\n", "unknown option"},
 	}
 	for _, tt := range tests {
@@ -112,6 +181,7 @@ func TestValidate(t *testing.T) {
 		{"no sources", Config{Destination: "gdrive:backups", Keep: 3, IntervalDays: 1}, "no source folders"},
 		{"invalid keep", Config{Destination: "gdrive:backups", Keep: 0, IntervalDays: 1, Sources: []string{"/tmp/a"}}, "keep must be a positive integer"},
 		{"invalid interval", Config{Destination: "gdrive:backups", Keep: 3, IntervalDays: 0, Sources: []string{"/tmp/a"}}, "interval_days must be a positive integer"},
+		{"invalid exclude", Config{Destination: "gdrive:backups", Keep: 3, IntervalDays: 1, Excludes: []string{"[abc"}, Sources: []string{"/tmp/a"}}, "invalid exclude pattern"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

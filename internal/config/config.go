@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/jotajulio0/automatic-rclone-backup/internal/exclude"
 )
 
 // DefaultKeep is the number of remote backups kept when the configuration
@@ -20,6 +22,15 @@ const DefaultKeep = 3
 // configuration file does not set an "interval_days" option.
 const DefaultIntervalDays = 1
 
+// defaultExcludes are ignored while copying sources unless exclude_defaults is
+// set to false. Only environment files are excluded by default.
+var defaultExcludes = []string{".env", ".env.*"}
+
+// DefaultExcludes returns a copy of the built-in exclusion patterns.
+func DefaultExcludes() []string {
+	return append([]string(nil), defaultExcludes...)
+}
+
 // Config is the parsed backup configuration.
 type Config struct {
 	// Destination is the rclone remote and folder, for example
@@ -29,16 +40,32 @@ type Config struct {
 	Keep int
 	// IntervalDays is the minimum number of calendar days between backups.
 	IntervalDays int
+	// ExcludeDefaults enables the built-in exclusion patterns.
+	ExcludeDefaults bool
+	// Excludes holds additional patterns ignored while copying sources.
+	Excludes []string
 	// Sources are absolute paths to the folders to back up.
 	Sources []string
+}
+
+// EffectiveExcludes returns the patterns to apply during a run: the built-in
+// defaults when enabled, followed by the configured patterns.
+func (c Config) EffectiveExcludes() []string {
+	patterns := make([]string, 0, len(c.Excludes)+len(defaultExcludes))
+	if c.ExcludeDefaults {
+		patterns = append(patterns, defaultExcludes...)
+	}
+	patterns = append(patterns, c.Excludes...)
+	return patterns
 }
 
 var optionKey = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
 
 // Parse reads the configuration file without checking that the sources exist.
 // Blank lines and lines starting with "#" are ignored. Recognized directives
-// are "destination = remote:path", "keep = N" and "interval_days = N"; every
-// other line is a folder path.
+// are "destination = remote:path", "keep = N", "interval_days = N",
+// "exclude_defaults = true|false" and repeatable "exclude = pattern" lines;
+// every other line is a folder path.
 func Parse(path string) (Config, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -46,7 +73,7 @@ func Parse(path string) (Config, error) {
 	}
 	defer f.Close()
 
-	cfg := Config{Keep: DefaultKeep, IntervalDays: DefaultIntervalDays}
+	cfg := Config{Keep: DefaultKeep, IntervalDays: DefaultIntervalDays, ExcludeDefaults: true}
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
@@ -74,6 +101,17 @@ func Parse(path string) (Config, error) {
 					return Config{}, fmt.Errorf("%s:%d: interval_days must be a positive integer", path, lineNo)
 				}
 				cfg.IntervalDays = n
+			case "exclude_defaults":
+				enabled, err := strconv.ParseBool(value)
+				if err != nil {
+					return Config{}, fmt.Errorf("%s:%d: exclude_defaults must be true or false", path, lineNo)
+				}
+				cfg.ExcludeDefaults = enabled
+			case "exclude":
+				if err := exclude.Validate(value); err != nil {
+					return Config{}, fmt.Errorf("%s:%d: %w", path, lineNo, err)
+				}
+				cfg.Excludes = append(cfg.Excludes, value)
 			default:
 				return Config{}, fmt.Errorf("%s:%d: unknown option %q", path, lineNo, key)
 			}
@@ -139,6 +177,11 @@ func (c Config) Validate() error {
 	}
 	if c.IntervalDays < 1 {
 		errs = append(errs, fmt.Errorf("interval_days must be a positive integer, got %d", c.IntervalDays))
+	}
+	for _, pattern := range c.Excludes {
+		if err := exclude.Validate(pattern); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if len(c.Sources) == 0 {
 		errs = append(errs, errors.New("no source folders configured"))
