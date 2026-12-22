@@ -8,9 +8,12 @@ and cleans up local temporary files automatically.
 ## Features
 
 - One plain-text configuration file holds the rclone destination, the number of
-  archives to keep, and the folders to back up.
+  archives to keep, the interval between backups in days, and the folders to
+  back up.
 - All source folders and the rclone remote are validated before anything is
   copied.
+- Configurable interval in days: the program inspects the newest archive on the
+  remote for this host and skips runs that are not due yet.
 - Each run copies the sources into a fresh staging directory, creates one
   archive, uploads it, prunes old archives, and removes local artifacts.
 - Archives are named `backup-<hostname>-YYYYMMDD-HHMMSS.tar.gz` using UTC, so
@@ -54,6 +57,11 @@ destination = gdrive:backups/notebook
 # How many of the newest archives to keep on the remote (optional, default 3).
 keep = 3
 
+# Minimum number of days between backups (optional, default 1).
+# The systemd timer only checks whether a backup is due; this value decides
+# whether a new archive is created.
+interval_days = 3
+
 # One folder per line. "~" is expanded to your home directory and relative
 # paths are resolved from the current directory.
 ~/Documents
@@ -64,7 +72,8 @@ keep = 3
 Rules:
 
 - Blank lines and lines starting with `#` are ignored.
-- `destination` and `keep` are the only recognized options. An unknown
+- `destination`, `keep` and `interval_days` are the only recognized options.
+  `keep` and `interval_days` must be positive integers. An unknown
   `name = value` line is reported as an error.
 - Any other line is treated as a source folder.
 - All source folders must exist, be directories, have distinct base names, and
@@ -104,27 +113,60 @@ automatic-rclone-backup --symlinks follow
 
 1. Parse the configuration file and validate all source folders and the rclone
    remote. Nothing is written before this succeeds.
-2. Skip the rest of the run and only log the plan when `--dry-run` is set.
+2. When `--dry-run` is set, check whether a backup is due and only log the plan;
+   nothing is written, uploaded, or deleted.
 3. Create the work directory and acquire an exclusive, non-blocking lock on
    `<work-dir>/.lock`. If another run holds it, the program exits with an error.
-4. Create a fresh staging directory `<work-dir>/run-XXXX/` and copy every
+4. Check whether a backup is due based on the newest archive for this host on
+   the remote and on `interval_days`. If it is not due yet, log the last backup
+   and next due date, release the lock, and exit successfully without creating
+   staging files, uploading, or deleting anything. See
+   [Backup interval](#backup-interval).
+5. Create a fresh staging directory `<work-dir>/run-XXXX/` and copy every
    source folder into it as a top-level folder named after the source's base
    name. Permissions and modification times are preserved, and read-only
    directories are handled correctly.
-5. Create the archive `<work-dir>/backup-<hostname>-YYYYMMDD-HHMMSS.tar.gz`.
+6. Create the archive `<work-dir>/backup-<hostname>-YYYYMMDD-HHMMSS.tar.gz`.
    The archive is written to a `.tmp` file first and renamed into place only
    after it is complete, so an interrupted run never leaves a valid-looking
    partial archive. The archive contains the folders inside the staging
    directory, not the staging directory itself.
-6. Remove the staging directory as soon as the archive exists.
-7. Upload the archive with `rclone copy <archive> <destination>`. rclone
+7. Remove the staging directory as soon as the archive exists.
+8. Upload the archive with `rclone copy <archive> <destination>`. rclone
    creates the destination folder if needed.
-8. Apply retention: list the files directly inside the destination and delete
+9. Apply retention: list the files directly inside the destination and delete
    old archives for this host so that at most `keep` remain, counting the one
    just uploaded. The just-uploaded archive is never deleted, and files that do
    not match this host's archive pattern are ignored.
-9. Remove the local archive after a successful upload, even if retention
-   fails afterwards.
+10. Remove the local archive after a successful upload, even if retention
+    fails afterwards.
+
+### Backup interval
+
+`interval_days` sets the minimum number of days between backups and defaults
+to `1`. The timer only starts the program; the program itself decides whether a
+backup is due by looking at the newest archive on the remote for the current
+host:
+
+- If there is no archive for this host, a backup is due immediately.
+- Otherwise, the next due date is the UTC calendar date of the newest archive
+  plus `interval_days`. A backup is due when the current UTC calendar date is
+  on or after that date.
+- Dates are compared as UTC calendar days, not as exact 24-hour periods. This
+  keeps `interval_days = 1` stable with a daily systemd timer whose randomized
+  delay can fire a few minutes earlier each day.
+- When a backup is not due, the program logs
+  `backup is not due yet; skipping` with `last_backup`, `next_due`, and
+  `interval_days`, then exits with status 0 without uploading or deleting
+  anything.
+- Only archives matching this host's naming pattern count. Unrelated files and
+  archives from other hosts are ignored. Archives with an invalid timestamp are
+  ignored, and a future-dated archive keeps the schedule from being due until
+  the due date catches up.
+- `--dry-run` also reports whether a backup is due and when the next one is
+  scheduled.
+- Changing `interval_days` takes effect on the next run or timer tick. Example
+  values: `1` for daily backups, `7` for weekly, `30` for roughly monthly.
 
 ### Cleanup and failure behavior
 
@@ -175,9 +217,14 @@ systemctl --user enable --now automatic-rclone-backup.timer
 systemctl --user list-timers automatic-rclone-backup.timer
 ```
 
-The timer runs daily at midnight with up to 15 minutes of randomized delay and
-`Persistent=true` so a missed run happens after the next login/boot. To change
-the schedule, edit the timer and run `systemctl --user daemon-reload`.
+The timer checks once a day at midnight with up to 15 minutes of randomized
+delay and `Persistent=true` so a missed check happens after the next
+login/boot. It does not decide how often backups run: `interval_days` in the
+configuration file does, and the program exits successfully without uploading
+when the next backup is not due yet. Because the timer keeps checking daily,
+any interval in whole days works without editing the timer. To change how often
+the program is launched, for example to run more than once a day, edit the
+timer and run `systemctl --user daemon-reload`.
 
 Logs are available through the user journal:
 

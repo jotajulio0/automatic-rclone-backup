@@ -8,6 +8,11 @@ destination = gdrive:backups/notebook
 # How many of the newest archives to keep on the remote (optional, default 3).
 keep = 3
 
+# Minimum number of days between backups (optional, default 1).
+# The timer only checks whether a backup is due; this value decides whether a
+# new archive is created.
+interval_days = 3
+
 # One source folder per line. Blank lines and lines starting with "#" are
 # ignored. "~" expands to your home directory; relative paths are resolved
 # from the current directory and converted to absolute paths.

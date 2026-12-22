@@ -1,5 +1,5 @@
 [Unit]
-Description=Daily automatic rclone backup
+Description=Daily check for automatic rclone backup
 
 [Timer]
 OnCalendar=daily
