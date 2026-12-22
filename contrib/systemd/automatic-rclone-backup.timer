@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily automatic rclone backup
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=15m
+Persistent=true
+Unit=automatic-rclone-backup.service
+
+[Install]
+WantedBy=timers.target

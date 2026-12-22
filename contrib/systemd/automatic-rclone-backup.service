@@ -1,0 +1,9 @@
+[Unit]
+Description=Automatic rclone backup
+Documentation=https://github.com/jotajulio0/automatic-rclone-backup
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/automatic-rclone-backup --config %h/.config/automatic-rclone-backup/backup.conf
+Nice=10
+IOSchedulingClass=idle
