@@ -9,10 +9,16 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jotajulio0/automatic-rclone-backup/internal/exclude"
 )
 
-func writeFile(t *testing.T, path, content string, mode os.FileMode) {
+func writeFile(t *testing.T, path, content string, modes ...os.FileMode) {
 	t.Helper()
+	mode := os.FileMode(0o600)
+	if len(modes) > 0 {
+		mode = modes[0]
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -77,6 +83,160 @@ func TestCopyPreservesStructureContentAndMetadata(t *testing.T) {
 	}
 	if subInfo.Mode().Perm() != 0o750 {
 		t.Errorf("sub mode = %o, want 750", subInfo.Mode().Perm())
+	}
+}
+
+func mustCompileExclude(t *testing.T, patterns ...string) *exclude.Matcher {
+	t.Helper()
+	matcher, err := exclude.Compile(patterns)
+	if err != nil {
+		t.Fatalf("exclude.Compile(%v) error = %v", patterns, err)
+	}
+	return matcher
+}
+
+func TestCopyAppliesExcludePatterns(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "projects")
+	writeFile(t, filepath.Join(src, "keep.txt"), "keep")
+	writeFile(t, filepath.Join(src, "app", "main.go"), "package main")
+	writeFile(t, filepath.Join(src, "app", "sub", "keep.txt"), "keep sub")
+	writeFile(t, filepath.Join(src, "app", ".env"), "SECRET=1")
+	writeFile(t, filepath.Join(src, "app", "sub", ".env.local"), "SECRET=2")
+	writeFile(t, filepath.Join(src, "app", "node_modules", "pkg", "index.js"), "js")
+	writeFile(t, filepath.Join(src, "app", "sub", "node_modules", "x.js"), "js")
+	writeFile(t, filepath.Join(src, "app", "debug.log"), "log")
+	writeFile(t, filepath.Join(src, "app", "src", "private", "secret.txt"), "secret")
+	writeFile(t, filepath.Join(src, "app", "src", "private", "nested", "deep.txt"), "secret")
+
+	runDir, err := NewRunDir(filepath.Join(root, "work"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	err = Copy(context.Background(), runDir, Options{
+		Sources: []string{src},
+		Exclude: mustCompileExclude(t, "node_modules", "*.log", "app/src/private", ".env", ".env.*"),
+		Log:     slog.New(slog.NewTextHandler(&logs, nil)),
+	})
+	if err != nil {
+		t.Fatalf("Copy() error = %v", err)
+	}
+
+	for _, rel := range []string{"keep.txt", "app/main.go", "app/sub/keep.txt"} {
+		if _, err := os.Stat(filepath.Join(runDir, "projects", rel)); err != nil {
+			t.Errorf("%s should have been copied: %v", rel, err)
+		}
+	}
+	for _, rel := range []string{
+		"app/.env",
+		"app/sub/.env.local",
+		"app/node_modules",
+		"app/sub/node_modules",
+		"app/debug.log",
+		"app/src/private",
+	} {
+		if _, err := os.Lstat(filepath.Join(runDir, "projects", rel)); !os.IsNotExist(err) {
+			t.Errorf("%s should have been excluded, Lstat err = %v", rel, err)
+		}
+	}
+	if !strings.Contains(logs.String(), "excluded_entries=6") {
+		t.Errorf("logs should report 6 excluded entries, got %q", logs.String())
+	}
+}
+
+func TestCopyExcludePatternsAreRelativeToEachSource(t *testing.T) {
+	root := t.TempDir()
+	srcA := filepath.Join(root, "a")
+	srcB := filepath.Join(root, "b")
+	writeFile(t, filepath.Join(srcA, "private", "keepA.txt"), "a")
+	writeFile(t, filepath.Join(srcA, "sub", "private", "dropA.txt"), "drop")
+	writeFile(t, filepath.Join(srcA, "x", "sub", "private", "keepNested.txt"), "keep")
+	writeFile(t, filepath.Join(srcB, "private", "keepB.txt"), "b")
+	writeFile(t, filepath.Join(srcB, "sub", "private", "dropB.txt"), "drop")
+
+	runDir, err := NewRunDir(filepath.Join(root, "work"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = Copy(context.Background(), runDir, Options{
+		Sources: []string{srcA, srcB},
+		Exclude: mustCompileExclude(t, "sub/private"),
+	})
+	if err != nil {
+		t.Fatalf("Copy() error = %v", err)
+	}
+
+	for _, rel := range []string{
+		"a/private/keepA.txt",
+		"a/x/sub/private/keepNested.txt",
+		"b/private/keepB.txt",
+	} {
+		if _, err := os.Stat(filepath.Join(runDir, rel)); err != nil {
+			t.Errorf("%s should have been copied: %v", rel, err)
+		}
+	}
+	for _, rel := range []string{"a/sub/private", "b/sub/private"} {
+		if _, err := os.Lstat(filepath.Join(runDir, rel)); !os.IsNotExist(err) {
+			t.Errorf("%s should have been excluded, Lstat err = %v", rel, err)
+		}
+	}
+}
+
+func TestCopyDoesNotExcludeSourceRootByName(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "Projects")
+	writeFile(t, filepath.Join(src, "keep.txt"), "keep")
+	runDir, err := NewRunDir(filepath.Join(root, "work"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = Copy(context.Background(), runDir, Options{
+		Sources: []string{src},
+		Exclude: mustCompileExclude(t, "Projects"),
+	})
+	if err != nil {
+		t.Fatalf("Copy() error = %v", err)
+	}
+	if got := readFile(t, filepath.Join(runDir, "Projects", "keep.txt")); got != "keep" {
+		t.Errorf("Projects/keep.txt = %q, want keep", got)
+	}
+}
+
+func TestCopyExcludeWithFollowedSymlinks(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "target")
+	writeFile(t, filepath.Join(target, "keep.txt"), "keep")
+	writeFile(t, filepath.Join(target, ".env"), "SECRET=1")
+	src := filepath.Join(root, "src")
+	writeFile(t, filepath.Join(src, "real.txt"), "real")
+	if err := os.Symlink(target, filepath.Join(src, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(src, "ignored-link")); err != nil {
+		t.Fatal(err)
+	}
+
+	runDir, err := NewRunDir(filepath.Join(root, "work"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = Copy(context.Background(), runDir, Options{
+		Sources:  []string{src},
+		Symlinks: SymlinkFollow,
+		Exclude:  mustCompileExclude(t, "ignored-link", ".env"),
+	})
+	if err != nil {
+		t.Fatalf("Copy() error = %v", err)
+	}
+	if got := readFile(t, filepath.Join(runDir, "src", "linked", "keep.txt")); got != "keep" {
+		t.Errorf("linked/keep.txt = %q, want keep", got)
+	}
+	if _, err := os.Lstat(filepath.Join(runDir, "src", "linked", ".env")); !os.IsNotExist(err) {
+		t.Errorf("linked/.env should have been excluded, Lstat err = %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(runDir, "src", "ignored-link")); !os.IsNotExist(err) {
+		t.Errorf("ignored-link should have been excluded, Lstat err = %v", err)
 	}
 }
 

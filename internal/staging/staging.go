@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/jotajulio0/automatic-rclone-backup/internal/exclude"
 )
 
 // SymlinkPolicy controls how symbolic links found in source folders are
@@ -61,6 +63,9 @@ type Options struct {
 	// inside a source (for example the work directory itself when a parent
 	// folder is listed as a source).
 	SkipPaths []string
+	// Exclude skips matching entries while copying. A matched directory is
+	// skipped together with its subtree. Nil excludes nothing.
+	Exclude *exclude.Matcher
 	// Log receives warnings about skipped files. Nil discards them.
 	Log *slog.Logger
 }
@@ -87,11 +92,12 @@ func Copy(ctx context.Context, runDir string, opts Options) error {
 	}
 
 	c := &copier{
-		ctx:    ctx,
-		policy: policy,
-		skip:   make(map[string]struct{}, len(opts.SkipPaths)),
-		log:    log,
-		active: make(map[string]struct{}),
+		ctx:      ctx,
+		policy:   policy,
+		skip:     make(map[string]struct{}, len(opts.SkipPaths)),
+		excludes: opts.Exclude,
+		log:      log,
+		active:   make(map[string]struct{}),
 	}
 	for _, p := range opts.SkipPaths {
 		abs, err := filepath.Abs(p)
@@ -123,24 +129,38 @@ func Copy(ctx context.Context, runDir string, opts Options) error {
 		if _, err := os.Lstat(dst); err == nil {
 			return fmt.Errorf("staging destination %q already exists (source folders share the same name?)", dst)
 		}
+		c.sourceRoot = realSource
 		if err := c.copyDir(realSource, dst); err != nil {
 			return fmt.Errorf("copy %q: %w", source, err)
 		}
+	}
+	if c.excluded > 0 {
+		log.Info("excluded entries from staging copy", "excluded_entries", c.excluded)
 	}
 	return nil
 }
 
 type copier struct {
-	ctx    context.Context
-	policy SymlinkPolicy
-	skip   map[string]struct{}
-	log    *slog.Logger
-	active map[string]struct{}
+	ctx        context.Context
+	policy     SymlinkPolicy
+	skip       map[string]struct{}
+	excludes   *exclude.Matcher
+	log        *slog.Logger
+	active     map[string]struct{}
+	sourceRoot string
+	excluded   int
 }
 
 func (c *copier) copyEntry(src, dst string) error {
 	if err := c.ctx.Err(); err != nil {
 		return err
+	}
+	if c.excludes != nil {
+		rel, err := filepath.Rel(c.sourceRoot, src)
+		if err == nil && rel != "." && c.excludes.Match(rel) {
+			c.excluded++
+			return nil
+		}
 	}
 	info, err := os.Lstat(src)
 	if err != nil {
