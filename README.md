@@ -28,6 +28,8 @@ and cleans up local temporary files automatically.
   defaults can be disabled.
 - `--dry-run` validates the configuration and remote without writing or
   deleting anything.
+- `--force` runs a backup immediately even when it is not due yet; the forced
+  backup resets the next due date from its own timestamp.
 - Standard library only; the `rclone` binary is the single external dependency.
 
 ## Requirements
@@ -115,6 +117,12 @@ automatic-rclone-backup --symlinks follow
 
 # Add exclude patterns on top of the configuration file and defaults.
 automatic-rclone-backup --exclude node_modules --exclude '*.tmp'
+
+# Force a backup now, ignoring the interval and resetting the next due date.
+automatic-rclone-backup --force
+
+# Preview a forced backup without writing, uploading, or deleting anything.
+automatic-rclone-backup --force --dry-run
 ```
 
 ### Flags
@@ -125,6 +133,7 @@ automatic-rclone-backup --exclude node_modules --exclude '*.tmp'
 | `--destination` | value from the configuration file | Override the rclone destination. |
 | `--work-dir` | `~/.automatic-backup` | Directory for the lock file, per-run staging folders, and the temporary archive. |
 | `--symlinks` | `skip` | Symbolic link policy: `skip`, `follow`, or `preserve`. |
+| `--force` | `false` | Run immediately even when the backup is not due. A successful upload becomes the newest archive, so the next due date is recalculated from it. |
 | `--dry-run` | `false` | Validate sources and remote and log the plan without writing, uploading, or deleting anything. |
 | `--rclone` | `rclone` | Path to the rclone binary. |
 | `--exclude` | none | Additional exclude pattern; repeat the flag for multiple patterns. Applied on top of configured patterns and built-in defaults. |
@@ -138,10 +147,10 @@ automatic-rclone-backup --exclude node_modules --exclude '*.tmp'
 3. Create the work directory and acquire an exclusive, non-blocking lock on
    `<work-dir>/.lock`. If another run holds it, the program exits with an error.
 4. Check whether a backup is due based on the newest archive for this host on
-   the remote and on `interval_days`. If it is not due yet, log the last backup
-   and next due date, release the lock, and exit successfully without creating
-   staging files, uploading, or deleting anything. See
-   [Backup interval](#backup-interval).
+   the remote and on `interval_days`. Unless `--force` is set, a backup that is
+   not due yet logs the last backup and next due date, releases the lock, and
+   exits successfully without creating staging files, uploading, or deleting
+   anything. See [Backup interval](#backup-interval).
 5. Create a fresh staging directory `<work-dir>/run-XXXX/` and copy every
    source folder into it as a top-level folder named after the source's base
    name. Entries matching an exclude pattern are skipped during the copy, so
@@ -189,6 +198,38 @@ host:
   scheduled.
 - Changing `interval_days` takes effect on the next run or timer tick. Example
   values: `1` for daily backups, `7` for weekly, `30` for roughly monthly.
+
+#### Forcing a backup with `--force`
+
+`--force` bypasses only the due check. Configuration, source, remote and lock
+validation, staging, archiving, upload, retention, and cleanup work exactly as
+in a normal run.
+
+- When the backup is not due, the program logs
+  `backup forced; ignoring interval` with `last_backup`, `next_due`, and
+  `interval_days`, then proceeds. When it is already due, it logs
+  `backup forced` and proceeds normally.
+- The forced archive is named with the current time. After a successful upload
+  it is the newest archive for this host, so the next due date automatically
+  becomes the forced archive's UTC calendar date plus `interval_days`. No
+  separate schedule state is stored; the remote archive list remains the
+  source of truth.
+- The schedule still uses UTC calendar dates. With `interval_days = 3`, a
+  backup forced on 22 December makes the next backup due on 25 December, and
+  the daily timer runs it on its first check on or after that date. The actual
+  time of day is the timer's, not the time of the forced run.
+- The forced archive counts toward `keep` during retention, so forcing an extra
+  backup can remove the oldest archive.
+- If the upload fails, the schedule does not change and the local archive stays
+  in the work directory for manual upload, as with any failed upload.
+- If the upload succeeds but retention fails afterwards, the forced archive is
+  already on the remote, so the next due date is still recalculated from it even
+  though the program exits with an error.
+- `--dry-run --force` logs that the backup would be forced, the planned archive
+  name, and the projected `next_due`, without writing, uploading, or deleting
+  anything.
+- After upload and on successful completion, the logs include `next_due` and
+  whether the run was `forced`.
 
 ### Exclusions
 
@@ -287,6 +328,10 @@ when the next backup is not due yet. Because the timer keeps checking daily,
 any interval in whole days works without editing the timer. To change how often
 the program is launched, for example to run more than once a day, edit the
 timer and run `systemctl --user daemon-reload`.
+
+To force a backup right away, run `automatic-rclone-backup --force` manually;
+the next automatic run then becomes due `interval_days` after the forced
+backup's UTC date, at the next daily timer check.
 
 Logs are available through the user journal:
 
