@@ -1,0 +1,16 @@
+# automatic-rclone-backup configuration example.
+# Copy this file to ~/.config/automatic-rclone-backup/backup.conf.
+
+# Remote and folder that receive the archives (required).
+# The remote name must exist in your rclone configuration.
+destination = gdrive:backups/notebook
+
+# How many of the newest archives to keep on the remote (optional, default 3).
+keep = 3
+
+# One source folder per line. Blank lines and lines starting with "#" are
+# ignored. "~" expands to your home directory; relative paths are resolved
+# from the current directory and converted to absolute paths.
+~/Documents
+~/Pictures
+~/Projects

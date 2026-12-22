@@ -1,0 +1,223 @@
+# automatic-rclone-backup
+
+A small command-line tool written in Go that turns a list of folders into a
+single `.tar.gz` archive and uploads it to a remote configured in
+[rclone](https://rclone.org/). It keeps only the newest archives on the remote
+and cleans up local temporary files automatically.
+
+## Features
+
+- One plain-text configuration file holds the rclone destination, the number of
+  archives to keep, and the folders to back up.
+- All source folders and the rclone remote are validated before anything is
+  copied.
+- Each run copies the sources into a fresh staging directory, creates one
+  archive, uploads it, prunes old archives, and removes local artifacts.
+- Archives are named `backup-<hostname>-YYYYMMDD-HHMMSS.tar.gz` using UTC, so
+  names sort chronologically and retention stays scoped to the machine that
+  created them.
+- Only files matching that pattern are ever deleted on the remote; unrelated
+  files and archives from other machines are left untouched.
+- A non-blocking file lock prevents two runs from overlapping.
+- Symbolic links can be skipped, followed, or preserved.
+- `--dry-run` validates the configuration and remote without writing or
+  deleting anything.
+- Standard library only; the `rclone` binary is the single external dependency.
+
+## Requirements
+
+- Linux or another Unix-like system (the lock uses `flock`).
+- Go 1.24 or newer to build from source.
+- `rclone` installed and at least one remote configured (`rclone config`).
+
+## Installation
+
+```bash
+git clone https://github.com/jotajulio0/automatic-rclone-backup.git
+cd automatic-rclone-backup
+go build -o ~/.local/bin/automatic-rclone-backup ./cmd/automatic-rclone-backup
+```
+
+Make sure `~/.local/bin` is in your `PATH`.
+
+## Configuration
+
+By default the program reads
+`$XDG_CONFIG_HOME/automatic-rclone-backup/backup.conf`, falling back to
+`~/.config/automatic-rclone-backup/backup.conf`. Create it with:
+
+```text
+# Remote folder that receives the archives (required).
+# The remote name must exist in your rclone configuration.
+destination = gdrive:backups/notebook
+
+# How many of the newest archives to keep on the remote (optional, default 3).
+keep = 3
+
+# One folder per line. "~" is expanded to your home directory and relative
+# paths are resolved from the current directory.
+~/Documents
+~/Pictures
+~/Projects
+```
+
+Rules:
+
+- Blank lines and lines starting with `#` are ignored.
+- `destination` and `keep` are the only recognized options. An unknown
+  `name = value` line is reported as an error.
+- Any other line is treated as a source folder.
+- All source folders must exist, be directories, have distinct base names, and
+  must not be nested inside one another. All problems are reported together.
+- A source folder that is the work directory or lives inside it is rejected.
+  If a source *contains* the work directory (for example, listing your home
+  folder), the work directory is skipped while copying.
+
+## Usage
+
+```bash
+# Run a backup with the default configuration path.
+automatic-rclone-backup
+
+# Use a specific configuration file.
+automatic-rclone-backup --config ~/.config/automatic-rclone-backup/backup.conf
+
+# Validate everything and show what would be done, without changing anything.
+automatic-rclone-backup --dry-run
+
+# Follow symbolic links instead of skipping them.
+automatic-rclone-backup --symlinks follow
+```
+
+### Flags
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--config` | `~/.config/automatic-rclone-backup/backup.conf` (or `$XDG_CONFIG_HOME/...`) | Path to the configuration file. |
+| `--destination` | value from the configuration file | Override the rclone destination. |
+| `--work-dir` | `~/.automatic-backup` | Directory for the lock file, per-run staging folders, and the temporary archive. |
+| `--symlinks` | `skip` | Symbolic link policy: `skip`, `follow`, or `preserve`. |
+| `--dry-run` | `false` | Validate sources and remote and log the plan without writing, uploading, or deleting anything. |
+| `--rclone` | `rclone` | Path to the rclone binary. |
+
+## How it works
+
+1. Parse the configuration file and validate all source folders and the rclone
+   remote. Nothing is written before this succeeds.
+2. Skip the rest of the run and only log the plan when `--dry-run` is set.
+3. Create the work directory and acquire an exclusive, non-blocking lock on
+   `<work-dir>/.lock`. If another run holds it, the program exits with an error.
+4. Create a fresh staging directory `<work-dir>/run-XXXX/` and copy every
+   source folder into it as a top-level folder named after the source's base
+   name. Permissions and modification times are preserved, and read-only
+   directories are handled correctly.
+5. Create the archive `<work-dir>/backup-<hostname>-YYYYMMDD-HHMMSS.tar.gz`.
+   The archive is written to a `.tmp` file first and renamed into place only
+   after it is complete, so an interrupted run never leaves a valid-looking
+   partial archive. The archive contains the folders inside the staging
+   directory, not the staging directory itself.
+6. Remove the staging directory as soon as the archive exists.
+7. Upload the archive with `rclone copy <archive> <destination>`. rclone
+   creates the destination folder if needed.
+8. Apply retention: list the files directly inside the destination and delete
+   old archives for this host so that at most `keep` remain, counting the one
+   just uploaded. The just-uploaded archive is never deleted, and files that do
+   not match this host's archive pattern are ignored.
+9. Remove the local archive after a successful upload, even if retention
+   fails afterwards.
+
+### Cleanup and failure behavior
+
+- Staging directories are removed after the archive is created, and also on
+  errors or interruption (`SIGINT`/`SIGTERM`, handled via context cancellation).
+- If the upload fails, the local archive is kept in the work directory so it
+  can be uploaded manually:
+  `rclone copy ~/.automatic-backup/backup-<hostname>-<timestamp>.tar.gz <destination>`.
+- If retention fails after a successful upload (listing or deleting old
+  archives), the new backup is already on the remote and the local archive is
+  still removed. The program reports the failure and exits with a non-zero
+  status, and deletion of the remaining old archives is attempted.
+- The lock file is not deleted; a stale PID inside it after a crash is harmless
+  because the lock is the `flock` on the open file, not the file contents.
+
+### Archive naming and retention
+
+Archives are named `backup-<hostname>-YYYYMMDD-HHMMSS.tar.gz`, with the
+timestamp in UTC and the hostname lowercased and sanitized to letters, digits,
+`-`, `.`, and `_`. Retention only considers names matching
+`^backup-<hostname>-\d{8}-\d{6}\.tar\.gz$` for the current host. Newest names
+sort first; anything beyond the newest `keep` archives is removed with
+`rclone deletefile`. Archives whose timestamp is newer than the current run's
+archive, and the current archive itself, are never deleted.
+
+### Symbolic links
+
+| Policy | Behavior |
+| --- | --- |
+| `skip` (default) | Symbolic links are not copied; a warning with path and target is logged. |
+| `follow` | The content a link points to is copied. Directory cycles are detected and skipped with a warning; broken links are skipped with a warning. |
+| `preserve` | The symbolic link is recreated in the staging directory and stored as a link in the archive. |
+
+## Scheduling with systemd
+
+Example user units are in [`contrib/systemd`](contrib/systemd). They assume the
+binary is installed at `~/.local/bin/automatic-rclone-backup`, the configuration
+file is at `~/.config/automatic-rclone-backup/backup.conf`, and your user
+systemd manager can find `rclone` in `PATH` (add an absolute `PATH` or an
+`Environment=PATH=...` line to the service if needed).
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp contrib/systemd/automatic-rclone-backup.service ~/.config/systemd/user/
+cp contrib/systemd/automatic-rclone-backup.timer ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now automatic-rclone-backup.timer
+systemctl --user list-timers automatic-rclone-backup.timer
+```
+
+The timer runs daily at midnight with up to 15 minutes of randomized delay and
+`Persistent=true` so a missed run happens after the next login/boot. To change
+the schedule, edit the timer and run `systemctl --user daemon-reload`.
+
+Logs are available through the user journal:
+
+```bash
+journalctl --user -u automatic-rclone-backup.service
+```
+
+A manual run through systemd is also possible:
+
+```bash
+systemctl --user start automatic-rclone-backup.service
+```
+
+## Restoring a backup
+
+```bash
+# Download the archive you want from the remote.
+rclone copy gdrive:backups/notebook/backup-<hostname>-<timestamp>.tar.gz .
+
+# List its contents.
+tar -tzf backup-<hostname>-<timestamp>.tar.gz
+
+# Extract into a directory (each source folder is a top-level directory).
+mkdir restore
+tar -xzf backup-<hostname>-<timestamp>.tar.gz -C restore
+```
+
+## Development
+
+```bash
+gofmt -l .
+go vet ./...
+go test ./...
+```
+
+`go test -short ./...` skips the integration test that exercises a real
+`rclone` binary; that test also skips itself automatically when `rclone` is
+not installed. Tests use a fake rclone client or a fake `rclone` script, so
+they do not touch your configured remotes.
+
+## License
+
+[MIT](LICENSE)
