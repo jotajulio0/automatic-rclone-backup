@@ -38,14 +38,16 @@ type copyCall struct {
 }
 
 type fakeRemote struct {
-	remotes      []string
-	remotesErr   error
-	copyErr      error
-	listFilesErr error
-	deleteErr    map[string]error
-	files        map[string]struct{}
-	copies       []copyCall
-	deleted      []string
+	remotes           []string
+	remotesErr        error
+	copyErr           error
+	listFilesErr      error
+	failListFilesFrom int // 0 fails every ListFiles call; N fails from the Nth call on
+	deleteErr         map[string]error
+	files             map[string]struct{}
+	copies            []copyCall
+	deleted           []string
+	listFilesCalls    int
 }
 
 func newFakeRemote(remotes []string, files ...string) *fakeRemote {
@@ -90,7 +92,8 @@ func (f *fakeRemote) Copy(_ context.Context, localPath, remoteDir string) error 
 }
 
 func (f *fakeRemote) ListFiles(context.Context, string) ([]string, error) {
-	if f.listFilesErr != nil {
+	f.listFilesCalls++
+	if f.listFilesErr != nil && (f.failListFilesFrom == 0 || f.listFilesCalls >= f.failListFilesFrom) {
 		return nil, f.listFilesErr
 	}
 	files := make([]string, 0, len(f.files))
@@ -159,9 +162,10 @@ func setupSources(t *testing.T, root string) (home, docs, pics, base string) {
 func testOptions(base string, sources []string, remote Remote) Options {
 	return Options{
 		Config: config.Config{
-			Destination: testDest,
-			Keep:        2,
-			Sources:     sources,
+			Destination:  testDest,
+			Keep:         2,
+			IntervalDays: 1,
+			Sources:      sources,
 		},
 		BaseDir:  base,
 		Hostname: fixedHost,
@@ -347,13 +351,17 @@ func TestRunRetentionListFailureStillRemovesLocalArchive(t *testing.T) {
 		"backup-testhost-20260103-000000.tar.gz",
 	)
 	remote.listFilesErr = errors.New("lsf failed")
+	remote.failListFilesFrom = 2 // The due check succeeds; retention listing fails.
 
 	err := Run(context.Background(), testOptions(base, []string{docs}, remote))
-	if err == nil || !strings.Contains(err.Error(), "list remote backups") || !strings.Contains(err.Error(), "lsf failed") {
+	if err == nil || !strings.Contains(err.Error(), "list remote backups for retention") || !strings.Contains(err.Error(), "lsf failed") {
 		t.Fatalf("Run() error = %v, want retention list failure", err)
 	}
 	if len(remote.copies) != 1 {
 		t.Errorf("copy calls = %d, want 1", len(remote.copies))
+	}
+	if remote.listFilesCalls != 2 {
+		t.Errorf("ListFiles calls = %d, want 2", remote.listFilesCalls)
 	}
 	if got := baseNames(t, base); len(got) != 1 || got[0] != ".lock" {
 		t.Errorf("work directory contents = %v, want only .lock", got)
@@ -518,6 +526,227 @@ func TestRunDoesNotDeleteUnrelatedRemoteFiles(t *testing.T) {
 	want := sortedCopy(append(append([]string{}, unrelated...), currentName))
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("remote files = %v, want %v", got, want)
+	}
+}
+
+func TestRunSkipsWhenNotDue(t *testing.T) {
+	root := t.TempDir()
+	_, docs, pics, base := setupSources(t, root)
+	last := "backup-testhost-20261220-120000.tar.gz"
+	remote := newFakeRemote([]string{"fake"}, last, "unrelated.txt")
+
+	var logs bytes.Buffer
+	opts := testOptions(base, []string{docs, pics}, remote)
+	opts.Config.IntervalDays = 3
+	opts.Log = slog.New(slog.NewTextHandler(&logs, nil))
+
+	if err := Run(context.Background(), opts); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if len(remote.copies) != 0 || len(remote.deleted) != 0 {
+		t.Errorf("not-due run touched remote: copies=%v deleted=%v", remote.copies, remote.deleted)
+	}
+	if remote.listFilesCalls != 1 {
+		t.Errorf("ListFiles calls = %d, want 1", remote.listFilesCalls)
+	}
+	wantFiles := sortedCopy([]string{last, "unrelated.txt"})
+	if got := remoteFiles(remote); strings.Join(got, ",") != strings.Join(wantFiles, ",") {
+		t.Errorf("remote files = %v, want %v", got, wantFiles)
+	}
+	if got := baseNames(t, base); len(got) != 1 || got[0] != ".lock" {
+		t.Errorf("work directory contents = %v, want only .lock", got)
+	}
+	for _, want := range []string{"not due", "last_backup=2026-12-20T12:00:00Z", "next_due=2026-12-23", "interval_days=3"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("logs missing %q: %s", want, logs.String())
+		}
+	}
+}
+
+func TestRunRunsWhenIntervalElapsed(t *testing.T) {
+	root := t.TempDir()
+	_, docs, _, base := setupSources(t, root)
+	last := "backup-testhost-20261219-235959.tar.gz"
+	remote := newFakeRemote([]string{"fake"}, last)
+
+	opts := testOptions(base, []string{docs}, remote)
+	opts.Config.IntervalDays = 3
+	opts.Config.Keep = 1
+
+	if err := Run(context.Background(), opts); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if len(remote.copies) != 1 {
+		t.Fatalf("copy calls = %d, want 1", len(remote.copies))
+	}
+	wantFiles := []string{currentName}
+	if got := remoteFiles(remote); strings.Join(got, ",") != strings.Join(wantFiles, ",") {
+		t.Errorf("remote files = %v, want %v", got, wantFiles)
+	}
+	if len(remote.deleted) != 1 || remote.deleted[0] != rclone.JoinRemote(testDest, last) {
+		t.Errorf("deleted = %v, want [%s]", remote.deleted, rclone.JoinRemote(testDest, last))
+	}
+}
+
+func TestRunIntervalUsesCalendarDays(t *testing.T) {
+	root := t.TempDir()
+	_, docs, _, base := setupSources(t, root)
+	last := "backup-testhost-20261221-235900.tar.gz"
+	remote := newFakeRemote([]string{"fake"}, last)
+
+	opts := testOptions(base, []string{docs}, remote)
+	opts.Now = func() time.Time {
+		// Only two minutes after the previous archive, but on the next UTC day.
+		return time.Date(2026, 12, 22, 0, 1, 0, 0, time.UTC)
+	}
+
+	if err := Run(context.Background(), opts); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if len(remote.copies) != 1 {
+		t.Fatalf("copy calls = %d, want 1", len(remote.copies))
+	}
+	if want := "backup-testhost-20261222-000100.tar.gz"; filepath.Base(remote.copies[0].localPath) != want {
+		t.Errorf("archive = %q, want %q", filepath.Base(remote.copies[0].localPath), want)
+	}
+}
+
+func TestRunScheduleListFailure(t *testing.T) {
+	root := t.TempDir()
+	_, docs, _, base := setupSources(t, root)
+	remote := newFakeRemote([]string{"fake"}, "backup-testhost-20260101-000000.tar.gz")
+	remote.listFilesErr = errors.New("lsf failed")
+
+	err := Run(context.Background(), testOptions(base, []string{docs}, remote))
+	if err == nil || !strings.Contains(err.Error(), "list remote backups to check schedule") || !strings.Contains(err.Error(), "lsf failed") {
+		t.Fatalf("Run() error = %v, want schedule check failure", err)
+	}
+	if len(remote.copies) != 0 || len(remote.deleted) != 0 {
+		t.Errorf("run touched remote after schedule failure: copies=%v deleted=%v", remote.copies, remote.deleted)
+	}
+	if got := baseNames(t, base); len(got) != 1 || got[0] != ".lock" {
+		t.Errorf("work directory contents = %v, want only .lock", got)
+	}
+}
+
+func TestRunDryRunNotDue(t *testing.T) {
+	root := t.TempDir()
+	_, docs, _, base := setupSources(t, root)
+	last := "backup-testhost-20261221-000000.tar.gz"
+	remote := newFakeRemote([]string{"fake"}, last)
+
+	var logs bytes.Buffer
+	opts := testOptions(base, []string{docs}, remote)
+	opts.DryRun = true
+	opts.Config.IntervalDays = 5
+	opts.Log = slog.New(slog.NewTextHandler(&logs, nil))
+
+	if err := Run(context.Background(), opts); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if len(remote.copies) != 0 || len(remote.deleted) != 0 {
+		t.Errorf("dry run touched remote: copies=%v deleted=%v", remote.copies, remote.deleted)
+	}
+	if _, err := os.Stat(base); !os.IsNotExist(err) {
+		t.Errorf("dry run should not create the work directory, Stat err = %v", err)
+	}
+	for _, want := range []string{"dry run: backup is not due yet", "next_due=2026-12-26", "interval_days=5"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("logs missing %q: %s", want, logs.String())
+		}
+	}
+}
+
+func TestScheduleStatusFromFiles(t *testing.T) {
+	last := "backup-testhost-20261220-150000.tar.gz"
+	otherHost := "backup-other-20270101-000000.tar.gz"
+	unrelated := "backup-testhost-20261221-000000.tar.gz.tmp"
+
+	tests := []struct {
+		name         string
+		files        []string
+		now          time.Time
+		intervalDays int
+		wantDue      bool
+		wantHasLast  bool
+		wantNextDue  time.Time
+	}{
+		{
+			name:         "no matching archives is always due",
+			files:        []string{otherHost, unrelated},
+			now:          time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC),
+			intervalDays: 30,
+			wantDue:      true,
+		},
+		{
+			name:         "not due before next UTC day",
+			files:        []string{last, otherHost},
+			now:          time.Date(2026, 12, 21, 23, 59, 59, 0, time.UTC),
+			intervalDays: 2,
+			wantDue:      false,
+			wantHasLast:  true,
+			wantNextDue:  time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC),
+		},
+		{
+			name:         "due at start of the next due UTC day",
+			files:        []string{last},
+			now:          time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC),
+			intervalDays: 2,
+			wantDue:      true,
+			wantHasLast:  true,
+			wantNextDue:  time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC),
+		},
+		{
+			name:         "not due on the day before next due date",
+			files:        []string{last},
+			now:          time.Date(2026, 12, 25, 23, 59, 59, 0, time.UTC),
+			intervalDays: 7,
+			wantDue:      false,
+			wantHasLast:  true,
+			wantNextDue:  time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC),
+		},
+		{
+			name:         "due on next due date",
+			files:        []string{last},
+			now:          time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC),
+			intervalDays: 7,
+			wantDue:      true,
+			wantHasLast:  true,
+			wantNextDue:  time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC),
+		},
+		{
+			name:         "future archive is not due",
+			files:        []string{"backup-testhost-20270101-120000.tar.gz"},
+			now:          time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC),
+			intervalDays: 1,
+			wantDue:      false,
+			wantHasLast:  true,
+			wantNextDue:  time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC),
+		},
+		{
+			name:         "due across year boundary",
+			files:        []string{"backup-testhost-20261231-233000.tar.gz"},
+			now:          time.Date(2027, 1, 1, 0, 10, 0, 0, time.UTC),
+			intervalDays: 1,
+			wantDue:      true,
+			wantHasLast:  true,
+			wantNextDue:  time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := scheduleStatusFromFiles(tt.files, fixedHost, tt.now, tt.intervalDays)
+			if got.Due != tt.wantDue {
+				t.Errorf("Due = %v, want %v", got.Due, tt.wantDue)
+			}
+			if got.HasLast != tt.wantHasLast {
+				t.Errorf("HasLast = %v, want %v", got.HasLast, tt.wantHasLast)
+			}
+			if tt.wantHasLast && !got.NextDue.Equal(tt.wantNextDue) {
+				t.Errorf("NextDue = %v, want %v", got.NextDue, tt.wantNextDue)
+			}
+		})
 	}
 }
 

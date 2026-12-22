@@ -95,11 +95,21 @@ func Run(ctx context.Context, opts Options) error {
 
 	now := opts.Now().UTC()
 	archiveName := archive.Name(hostname, now)
+	intervalDays := opts.Config.IntervalDays
 
 	if opts.DryRun {
+		status, err := checkSchedule(ctx, opts.Rclone, opts.Config.Destination, hostname, now, intervalDays)
+		if err != nil {
+			return err
+		}
+		if !status.Due {
+			log.Info("dry run: backup is not due yet; would skip", status.logArgs(intervalDays)...)
+			return nil
+		}
 		log.Info("dry run: nothing will be copied, uploaded or deleted",
 			"destination", opts.Config.Destination,
 			"keep", opts.Config.Keep,
+			"interval_days", intervalDays,
 			"archive", archiveName,
 			"work_dir", baseDir,
 		)
@@ -122,6 +132,16 @@ func Run(ctx context.Context, opts Options) error {
 			log.Warn("release lock", "error", err)
 		}
 	}()
+
+	status, err := checkSchedule(ctx, opts.Rclone, opts.Config.Destination, hostname, now, intervalDays)
+	if err != nil {
+		return err
+	}
+	if !status.Due {
+		log.Info("backup is not due yet; skipping", status.logArgs(intervalDays)...)
+		return nil
+	}
+	log.Info("backup is due", status.logArgs(intervalDays)...)
 
 	runDir, err := staging.NewRunDir(baseDir)
 	if err != nil {
