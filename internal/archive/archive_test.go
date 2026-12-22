@@ -149,6 +149,34 @@ func TestNameAndPattern(t *testing.T) {
 	}
 }
 
+func TestLatest(t *testing.T) {
+	files := []string{
+		"backup-laptop-20260103-080000.tar.gz",
+		"backup-laptop-20260101-230000.tar.gz",
+		"/some/path/backup-laptop-20260102-120000.tar.gz",
+		"backup-other-20270101-000000.tar.gz",
+		"backup-laptop-20260104-000000.tar.gz.tmp",
+		"backup-laptop-20261399-000000.tar.gz",
+		"notes.txt",
+	}
+
+	got, ok := Latest(files, "Laptop")
+	if !ok {
+		t.Fatal("Latest() found = false, want true")
+	}
+	want := time.Date(2026, 1, 3, 8, 0, 0, 0, time.UTC)
+	if !got.Equal(want) {
+		t.Errorf("Latest() = %v, want %v", got, want)
+	}
+
+	if _, ok := Latest([]string{"backup-other-20270101-000000.tar.gz", "notes.txt"}, "laptop"); ok {
+		t.Error("Latest() found = true for unrelated files, want false")
+	}
+	if _, ok := Latest(nil, "laptop"); ok {
+		t.Error("Latest() found = true for empty list, want false")
+	}
+}
+
 func TestSanitizeHostname(t *testing.T) {
 	tests := map[string]string{
 		"laptop":         "laptop",

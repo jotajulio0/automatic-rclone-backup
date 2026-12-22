@@ -18,6 +18,8 @@ import (
 
 const timestampLayout = "20060102-150405"
 
+var timestampPattern = regexp.MustCompile(`-(\d{8}-\d{6})\.tar\.gz$`)
+
 // Create writes the contents of srcDir to outPath as a gzip-compressed tar
 // archive. The archive is first written to a temporary file and renamed into
 // place only after it is complete. The archive does not contain srcDir itself
@@ -145,4 +147,33 @@ func Name(hostname string, t time.Time) string {
 // given host.
 func Pattern(hostname string) *regexp.Regexp {
 	return regexp.MustCompile(`^backup-` + regexp.QuoteMeta(SanitizeHostname(hostname)) + `-\d{8}-\d{6}\.tar\.gz$`)
+}
+
+// Latest returns the timestamp of the newest archive for hostname found in
+// files. Files that do not match the host's archive pattern or contain an
+// invalid timestamp are ignored. The boolean result reports whether any
+// matching archive was found.
+func Latest(files []string, hostname string) (time.Time, bool) {
+	pattern := Pattern(hostname)
+	var latest time.Time
+	found := false
+	for _, file := range files {
+		name := filepath.Base(file)
+		if !pattern.MatchString(name) {
+			continue
+		}
+		match := timestampPattern.FindStringSubmatch(name)
+		if match == nil {
+			continue
+		}
+		t, err := time.ParseInLocation(timestampLayout, match[1], time.UTC)
+		if err != nil {
+			continue
+		}
+		if !found || t.After(latest) {
+			latest = t
+			found = true
+		}
+	}
+	return latest, found
 }
