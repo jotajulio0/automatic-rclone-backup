@@ -23,8 +23,8 @@ const DefaultKeep = 3
 const DefaultIntervalDays = 1
 
 // defaultExcludes are ignored while copying sources unless exclude_defaults is
-// set to false. Only environment files are excluded by default.
-var defaultExcludes = []string{".env", ".env.*"}
+// set to false. Only files named exactly .env are excluded by default.
+var defaultExcludes = []string{".env"}
 
 // DefaultExcludes returns a copy of the built-in exclusion patterns.
 func DefaultExcludes() []string {

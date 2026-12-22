@@ -634,24 +634,31 @@ func TestRunAppliesDefaultAndCustomExcludes(t *testing.T) {
 		t.Fatalf("copy calls = %d, want 1", len(remote.copies))
 	}
 	entries := remote.copies[0].entries
-	for _, want := range []string{"docs/", "docs/a.txt", "docs/sub/b.txt", "docs/keep.env", "pics/", "pics/c.jpg"} {
+	for _, want := range []string{
+		"docs/",
+		"docs/a.txt",
+		"docs/sub/b.txt",
+		"docs/keep.env",
+		"docs/.env.local", // only .env is a built-in default
+		"pics/",
+		"pics/c.jpg",
+		"pics/.env.production", // only .env is a built-in default
+	} {
 		if !containsAll(entries, want) {
 			t.Errorf("archive entries %v missing %q", entries, want)
 		}
 	}
 	for _, unwanted := range []string{
 		"docs/.env",
-		"docs/.env.local",
 		"docs/node_modules/",
 		"docs/node_modules/pkg/index.js",
-		"pics/.env.production",
 	} {
 		if containsAll(entries, unwanted) {
 			t.Errorf("archive entries %v should not contain %q", entries, unwanted)
 		}
 	}
-	if !strings.Contains(logs.String(), "excluded_entries=4") {
-		t.Errorf("logs should report 4 excluded entries: %s", logs.String())
+	if !strings.Contains(logs.String(), "excluded_entries=2") {
+		t.Errorf("logs should report 2 excluded entries: %s", logs.String())
 	}
 }
 

@@ -89,7 +89,7 @@ func TestParseDefaults(t *testing.T) {
 	if want := DefaultExcludes(); !slices.Equal(cfg.EffectiveExcludes(), want) {
 		t.Errorf("EffectiveExcludes() = %v, want defaults %v", cfg.EffectiveExcludes(), want)
 	}
-	if want := []string{".env", ".env.*"}; !slices.Equal(DefaultExcludes(), want) {
+	if want := []string{".env"}; !slices.Equal(DefaultExcludes(), want) {
 		t.Errorf("DefaultExcludes() = %v, want %v", DefaultExcludes(), want)
 	}
 }
@@ -103,7 +103,7 @@ func TestEffectiveExcludes(t *testing.T) {
 		{
 			name: "defaults plus custom patterns",
 			cfg:  Config{ExcludeDefaults: true, Excludes: []string{"node_modules", "*.log"}},
-			want: []string{".env", ".env.*", "node_modules", "*.log"},
+			want: []string{".env", "node_modules", "*.log"},
 		},
 		{
 			name: "custom patterns without defaults",
@@ -113,7 +113,7 @@ func TestEffectiveExcludes(t *testing.T) {
 		{
 			name: "defaults only",
 			cfg:  Config{ExcludeDefaults: true},
-			want: []string{".env", ".env.*"},
+			want: []string{".env"},
 		},
 		{
 			name: "nothing",
