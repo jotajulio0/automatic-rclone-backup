@@ -162,10 +162,11 @@ func setupSources(t *testing.T, root string) (home, docs, pics, base string) {
 func testOptions(base string, sources []string, remote Remote) Options {
 	return Options{
 		Config: config.Config{
-			Destination:  testDest,
-			Keep:         2,
-			IntervalDays: 1,
-			Sources:      sources,
+			Destination:     testDest,
+			Keep:            2,
+			IntervalDays:    1,
+			ExcludeDefaults: true,
+			Sources:         sources,
 		},
 		BaseDir:  base,
 		Hostname: fixedHost,
@@ -608,6 +609,95 @@ func TestRunIntervalUsesCalendarDays(t *testing.T) {
 	}
 	if want := "backup-testhost-20261222-000100.tar.gz"; filepath.Base(remote.copies[0].localPath) != want {
 		t.Errorf("archive = %q, want %q", filepath.Base(remote.copies[0].localPath), want)
+	}
+}
+
+func TestRunAppliesDefaultAndCustomExcludes(t *testing.T) {
+	root := t.TempDir()
+	_, docs, pics, base := setupSources(t, root)
+	writeFile(t, filepath.Join(docs, ".env"), "SECRET=1")
+	writeFile(t, filepath.Join(docs, ".env.local"), "SECRET=2")
+	writeFile(t, filepath.Join(docs, "keep.env"), "not hidden")
+	writeFile(t, filepath.Join(docs, "node_modules", "pkg", "index.js"), "js")
+	writeFile(t, filepath.Join(pics, ".env.production"), "SECRET=3")
+	remote := newFakeRemote([]string{"fake"})
+
+	var logs bytes.Buffer
+	opts := testOptions(base, []string{docs, pics}, remote)
+	opts.Config.Excludes = []string{"node_modules"}
+	opts.Log = slog.New(slog.NewTextHandler(&logs, nil))
+
+	if err := Run(context.Background(), opts); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if len(remote.copies) != 1 {
+		t.Fatalf("copy calls = %d, want 1", len(remote.copies))
+	}
+	entries := remote.copies[0].entries
+	for _, want := range []string{"docs/", "docs/a.txt", "docs/sub/b.txt", "docs/keep.env", "pics/", "pics/c.jpg"} {
+		if !containsAll(entries, want) {
+			t.Errorf("archive entries %v missing %q", entries, want)
+		}
+	}
+	for _, unwanted := range []string{
+		"docs/.env",
+		"docs/.env.local",
+		"docs/node_modules/",
+		"docs/node_modules/pkg/index.js",
+		"pics/.env.production",
+	} {
+		if containsAll(entries, unwanted) {
+			t.Errorf("archive entries %v should not contain %q", entries, unwanted)
+		}
+	}
+	if !strings.Contains(logs.String(), "excluded_entries=4") {
+		t.Errorf("logs should report 4 excluded entries: %s", logs.String())
+	}
+}
+
+func TestRunCanDisableDefaultExcludes(t *testing.T) {
+	root := t.TempDir()
+	_, docs, _, base := setupSources(t, root)
+	writeFile(t, filepath.Join(docs, ".env"), "SECRET=1")
+	writeFile(t, filepath.Join(docs, "debug.log"), "log")
+	remote := newFakeRemote([]string{"fake"})
+
+	opts := testOptions(base, []string{docs}, remote)
+	opts.Config.ExcludeDefaults = false
+	opts.Config.Excludes = []string{"*.log"}
+
+	if err := Run(context.Background(), opts); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if len(remote.copies) != 1 {
+		t.Fatalf("copy calls = %d, want 1", len(remote.copies))
+	}
+	entries := remote.copies[0].entries
+	if !containsAll(entries, "docs/.env") {
+		t.Errorf("archive entries %v should contain docs/.env when defaults are disabled", entries)
+	}
+	if containsAll(entries, "docs/debug.log") {
+		t.Errorf("archive entries %v should not contain docs/debug.log", entries)
+	}
+}
+
+func TestRunRejectsInvalidExcludeBeforeTouchingRemote(t *testing.T) {
+	root := t.TempDir()
+	_, docs, _, base := setupSources(t, root)
+	remote := newFakeRemote([]string{"fake"})
+
+	opts := testOptions(base, []string{docs}, remote)
+	opts.Config.Excludes = []string{"[abc"}
+
+	err := Run(context.Background(), opts)
+	if err == nil || !strings.Contains(err.Error(), "invalid configuration") || !strings.Contains(err.Error(), "invalid exclude pattern") {
+		t.Fatalf("Run() error = %v, want invalid exclude configuration", err)
+	}
+	if _, statErr := os.Stat(base); !os.IsNotExist(statErr) {
+		t.Errorf("work directory should not be created, Stat err = %v", statErr)
+	}
+	if len(remote.copies) != 0 || remote.listFilesCalls != 0 {
+		t.Errorf("remote should not be touched: copies=%v listFilesCalls=%d", remote.copies, remote.listFilesCalls)
 	}
 }
 

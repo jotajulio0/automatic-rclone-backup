@@ -17,6 +17,7 @@ import (
 
 	"github.com/jotajulio0/automatic-rclone-backup/internal/archive"
 	"github.com/jotajulio0/automatic-rclone-backup/internal/config"
+	"github.com/jotajulio0/automatic-rclone-backup/internal/exclude"
 	"github.com/jotajulio0/automatic-rclone-backup/internal/lock"
 	"github.com/jotajulio0/automatic-rclone-backup/internal/rclone"
 	"github.com/jotajulio0/automatic-rclone-backup/internal/staging"
@@ -64,6 +65,11 @@ func Run(ctx context.Context, opts Options) error {
 	if err := opts.Config.Validate(); err != nil {
 		return fmt.Errorf("invalid configuration: %w", err)
 	}
+	excludePatterns := opts.Config.EffectiveExcludes()
+	excludeMatcher, err := exclude.Compile(excludePatterns)
+	if err != nil {
+		return fmt.Errorf("invalid exclusions: %w", err)
+	}
 	if err := opts.Config.ValidateSources(); err != nil {
 		return fmt.Errorf("invalid sources:\n%w", err)
 	}
@@ -110,6 +116,7 @@ func Run(ctx context.Context, opts Options) error {
 			"destination", opts.Config.Destination,
 			"keep", opts.Config.Keep,
 			"interval_days", intervalDays,
+			"exclude_patterns", excludePatterns,
 			"archive", archiveName,
 			"work_dir", baseDir,
 		)
@@ -156,11 +163,12 @@ func Run(ctx context.Context, opts Options) error {
 		}
 	}()
 
-	log.Info("copying sources to staging directory", "staging", runDir)
+	log.Info("copying sources to staging directory", "staging", runDir, "exclude_patterns", excludePatterns)
 	if err := staging.Copy(ctx, runDir, staging.Options{
 		Sources:   opts.Config.Sources,
 		Symlinks:  opts.Symlinks,
 		SkipPaths: []string{baseDir},
+		Exclude:   excludeMatcher,
 		Log:       log,
 	}); err != nil {
 		return fmt.Errorf("stage sources: %w", err)
